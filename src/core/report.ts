@@ -180,8 +180,10 @@ export async function latestReport(project: Project, agent?: string): Promise<Re
  * Every commit already attributed to some earlier report. Reports are the record
  * of who did what, so a commit must appear in exactly one of them.
  */
-export async function claimedCommits(project: Project, agent?: string): Promise<Set<string>> {
-  const opts: ReadReportsOptions = { limit: 100 };
+export async function claimedCommits(project: Project, agent?: string, since?: string): Promise<Set<string>> {
+  // The newest hundred, or — when asked about commits since a date — every report since then: a report is written after
+  // its commits, so none that claims them is older.
+  const opts: ReadReportsOptions = since ? { since } : { limit: 100 };
   if (agent) opts.agent = agent;
   const claimed = new Set<string>();
   for (const report of await readReports(project, opts)) {

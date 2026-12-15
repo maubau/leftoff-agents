@@ -90,6 +90,7 @@ export async function scan(
     // The last pass over this project's commits. Before this field existed (an upgrade), the window an unreported commit
     // waits in, and an hour more: what waits is still told, older history is not.
     const passedAt = state.commitsPassAt?.[project.id] ?? new Date(options.now.getTime() - (options.unreportedAfterMinutes + 60) * 60_000).toISOString();
+    let claimedSince: { from: number; shas: Set<string> } | undefined;
     const treeList = await worktrees(project.root);
     for (const tree of treeList) {
       const here: Project = { ...project, workRoot: tree.path };
@@ -115,9 +116,17 @@ export async function scan(
       trees[key]!.last = nowIso;
       // A minute's slack: git dates are to the second.
       const since = Date.parse(trees[key]!.since) - 60_000;
-      const stale = activity.commits.filter(
+      let stale = activity.commits.filter(
         (c) => !scheduled.has(c.shortSha) && !MERGE.test(c.subject) && Date.parse(c.at) <= cutoff && Date.parse(c.at) >= since,
       );
+      // `claimed` is the newest hundred reports: an older commit's report may be past them, and the commit came back as
+      // unreported weeks later. Before telling one, every report since the oldest of them is read.
+      if (stale.length) {
+        const oldest = Math.min(...stale.map((c) => Date.parse(c.at)));
+        if (!claimedSince || oldest < claimedSince.from) claimedSince = { from: oldest, shas: await claimedCommits(project, undefined, new Date(oldest - 60_000).toISOString()) };
+        const known = claimedSince.shas;
+        stale = stale.filter((c) => !known.has(c.shortSha) && !known.has(c.sha));
+      }
       for (const c of stale) scheduled.add(c.shortSha);
       if (stale.length) events.push({ kind: "unreported", project, branch: tree.branch, commits: stale });
     }
