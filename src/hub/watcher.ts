@@ -123,9 +123,13 @@ export async function scan(
       // unreported weeks later. Before telling one, every report since the oldest of them is read.
       if (stale.length) {
         const oldest = Math.min(...stale.map((c) => Date.parse(c.at)));
-        if (!claimedSince || oldest < claimedSince.from) claimedSince = { from: oldest, shas: await claimedCommits(project, undefined, new Date(oldest - 60_000).toISOString()) };
+        // A day's margin: a commit dated by a clock running ahead, a report written in another time zone's folder.
+        if (!claimedSince || oldest < claimedSince.from) claimedSince = { from: oldest, shas: await claimedCommits(project, undefined, new Date(oldest - 86_400_000).toISOString()) };
         const known = claimedSince.shas;
-        stale = stale.filter((c) => !known.has(c.shortSha) && !known.has(c.sha));
+        const isClaimed = (c: (typeof stale)[number]) => known.has(c.shortSha) || known.has(c.sha);
+        // Settled once found claimed, like a commit told: the next pass does not read all those reports again.
+        for (const c of stale) if (isClaimed(c)) flagged.add(c.shortSha);
+        stale = stale.filter((c) => !isClaimed(c));
       }
       for (const c of stale) scheduled.add(c.shortSha);
       if (stale.length) events.push({ kind: "unreported", project, branch: tree.branch, commits: stale });

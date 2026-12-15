@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { beforeEach, test } from "node:test";
 import { report } from "../src/commands/report.ts";
+import { dayOf } from "../src/core/report.ts";
 import { clearCommitCache } from "../src/core/activity.ts";
 import { loadProject, type Project } from "../src/core/project.ts";
 import { registerProject } from "../src/core/registry.ts";
@@ -187,7 +188,8 @@ test("a commit claimed by a report older than the newest hundred is not «unrepo
   const sha = (await exec("git", ["rev-parse", "--short", "HEAD"], { cwd: p.root })).stdout.trim();
   // Its report, then a hundred more without commits: the claim is past the newest hundred.
   const write = async (at: Date, agent: string, commits: string[]) => {
-    const day = at.toISOString().slice(0, 10);
+    // The folder of the local day, as `leftoff report` names it.
+    const day = dayOf(at.toISOString());
     const dir = p.paths.reportsDay(day);
     await mkdir(dir, { recursive: true });
     const body = ["---", "schema: 1", `agent: ${agent}`, "host: claude-code", `at: ${at.toISOString()}`, "status: progress", "done: []", "doing: []", "blocked: []", "next: []", "findings: []", "decisions: []", "question: null", "handoffs: []", "ownerDone: []", `commits: [${commits.map((c) => JSON.stringify(c)).join(", ")}]`, "filesChanged: 0", "---", ""].join("\n");
@@ -198,4 +200,5 @@ test("a commit claimed by a report older than the newest hundred is not «unrepo
   const { claimedCommits } = await import("../src/core/report.ts");
   ok(!(await claimedCommits(await loadProject(p.root))).has(sha), "past the newest hundred");
   deepStrictEqual(await pass(p, state, minutes(t0, 40)), [], "still claimed: never told");
+  ok(state.flaggedCommits.ledger!.includes(sha), "settled: the next pass does not read every report again");
 });
