@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: a commit claimed by an agent's report came back as «unreported» weeks later, once a hundred newer reports had been written: the hub looked for claims in the newest hundred only. Before telling a commit, it now reads every report since that commit.
 - «Your tasks» (D-076): Done or Drop on a task with likely duplicates still open in its project asks «Close these too?», listing them, with «Yes, these too» (closed with it by the hub), «Only this one» and «Cancel»; nothing is closed silently. An agent's twin note folded into a task's chat shows as «📝 note from …», not as an answer, and leaves the owner's words waiting for one.
 - Fix: the owner's words queued behind a busy helper stayed «queued» once delivered, and the helper showed as «working» while it worked on something else. The queue now marks the line «delivered» when it sends it, and the task says «queued» until then.
 - A panel left open across an update reloads by itself after five seconds, saying so, when nothing would be lost (no text typed anywhere, no file on its way, no list open); otherwise the band and its «Reload» stay, and the count starts again once all is quiet (OWN-160). A task's helper finishing something else first shows «⏳ queued: Andrea is finishing something else», never «working» (#144).

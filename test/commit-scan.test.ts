@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { beforeEach, test } from "node:test";
 import { report } from "../src/commands/report.ts";
+import { dayOf } from "../src/core/report.ts";
 import { clearCommitCache } from "../src/core/activity.ts";
 import { loadProject, type Project } from "../src/core/project.ts";
 import { registerProject } from "../src/core/registry.ts";
@@ -176,4 +177,28 @@ test("a commit still waiting is told though a worktree or branch is added off it
   await exec("git", ["checkout", "-q", "-b", "feat/z"], { cwd: p.root });
   const due = await pass(p, state, minutes(t1, 40));
   ok(due.flatMap((e) => (e.kind === "unreported" ? e.commits.map((c) => c.subject) : [])).includes("feat: waiting on main"), "still told");
+});
+
+test("a commit claimed by a report older than the newest hundred is not «unreported» weeks later", async () => {
+  const p = await project();
+  const state = emptyState();
+  const t0 = Date.now();
+  await pass(p, state, minutes(t0, 0));
+  await commit(p.root, "c.ts", "export const c = 1;\n", "feat: claimed long ago");
+  const sha = (await exec("git", ["rev-parse", "--short", "HEAD"], { cwd: p.root })).stdout.trim();
+  // Its report, then a hundred more without commits: the claim is past the newest hundred.
+  const write = async (at: Date, agent: string, commits: string[]) => {
+    // The folder of the local day, as `leftoff report` names it.
+    const day = dayOf(at.toISOString());
+    const dir = p.paths.reportsDay(day);
+    await mkdir(dir, { recursive: true });
+    const body = ["---", "schema: 1", `agent: ${agent}`, "host: claude-code", `at: ${at.toISOString()}`, "status: progress", "done: []", "doing: []", "blocked: []", "next: []", "findings: []", "decisions: []", "question: null", "handoffs: []", "ownerDone: []", `commits: [${commits.map((c) => JSON.stringify(c)).join(", ")}]`, "filesChanged: 0", "---", ""].join("\n");
+    await writeFile(join(dir, `${at.toISOString().slice(11, 16).replace(":", "")}-${agent}.md`), body, "utf8");
+  };
+  await write(minutes(t0, 1), "dev", [sha]);
+  for (let i = 0; i < 100; i++) await write(minutes(t0, 2 + i / 100), `agent${i}`, []);
+  const { claimedCommits } = await import("../src/core/report.ts");
+  ok(!(await claimedCommits(await loadProject(p.root))).has(sha), "past the newest hundred");
+  deepStrictEqual(await pass(p, state, minutes(t0, 40)), [], "still claimed: never told");
+  ok(state.flaggedCommits.ledger!.includes(sha), "settled: the next pass does not read every report again");
 });
