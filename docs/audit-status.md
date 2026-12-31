@@ -51,8 +51,8 @@ In place and used heavily, through the `paseo` command line (D-002), not the SDK
 - **Asks a quiet agent for a report**, rationed (D-043, `statusChecks`).
 - **Restarts an agent stopped by a subscription limit** a minute after the reset (`src/limits/`).
 - **Creates agents and projects**: `paseo workspace create` and `paseo run` (D-040, D-056).
-- **Reads usage**: Claude's 5-hour and weekly share from the daemon's internal client API, read-only (D-060,
-  `src/limits/paseo-usage.ts`). Not a documented interface.
+- **Reads usage**: Claude's 5-hour and weekly share with `paseo usage --json`, read-only (D-060,
+  `src/limits/paseo-usage.ts`). Paseo's public command since 0.23.
 
 ## 4. Where state lives, and what to back up
 
@@ -84,8 +84,8 @@ Nothing names a person, host, address or project; defaults are generic. What is 
 - **Paseo's home**: `src/core/agents.ts` honours `PASEO_HOME`, but `src/hosts/claude-code.ts` and
   `src/limits/claude.ts` read `~/.paseo/config.json` from the home directory directly. A user with another Paseo home
   gets no hooks in Paseo's extra Claude config directories and no account names. Small bug, to fix first.
-- **Paseo usage reader** (D-060) loads the installed `paseo` command's internal modules: works only with Paseo and
-  only with its current client layout. It degrades to the status line, by design.
+- **Paseo usage reader** (D-060) runs `paseo usage --json`: works only with Paseo 0.23 or later. It degrades to the
+  status line, by design.
 - **Default `channel` is `telegram`**, so a fresh install expects a bot. The MCP «external front end» mode wants
   `none` to be an equal choice; the default can stay for compatibility, with the setup guide offering both.
 - **Defaults that are generic but opinionated**: `projects.root: ~/projects` (D-056), web panel port 4777.

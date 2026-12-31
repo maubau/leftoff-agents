@@ -1523,6 +1523,11 @@ exposes them.
   It is not a documented API: an answer of another shape, or no daemon, is a reason logged once, and the status line
   stays the source. Paseo reports only its own Claude login (`~/.claude`): an account in another config directory
   (a provider with `CLAUDE_CONFIG_DIR`) keeps the status line as its only source.
+- **From Paseo 0.23, its public command (2026-12-31).** 0.23 no longer ships the client modules this loaded, and the
+  panel's counter stopped on 15 December. Paseo now has `paseo usage --json`, one entry per login: the hub runs it,
+  Paseo's cached reading, never `--refresh`. Only an available Claude login counts, never one Paseo names for another
+  provider instance (another config directory); Paseo's own when more than one is; dated by its last reading that
+  worked (`successfulAt`); a window without numbers is skipped, not the reading; the answer's logins and addresses are never kept, logged or said, nor is the command's error output.
 - Not done: reading Claude's usage with the owner's credentials from an endpoint that is not documented.
 
 ---
