@@ -86,3 +86,50 @@ test("an older reading never replaces a newer one, whichever source it comes fro
   await recordClaudeUsage({ fiveHour: { percent: 10, resetsAt: at + 3_600_000 }, observedAt: at - 60_000, source: "statusline" }, DEFAULT_ACCOUNT);
   strictEqual((await readClaudeUsage(DEFAULT_ACCOUNT))!.fiveHour!.percent, 50);
 });
+
+/** `paseo usage --json` as Paseo 0.23 prints it, with invented logins. */
+const entries = (five = 23, week = 40) => [
+  { id: "u1", sourceId: "copilot", sourceLabel: "Copilot", account: { email: "ada@example.com" }, fetchedAt: new Date(at).toISOString(), report: { status: "available", windows: [{ id: "chat", label: "Chat", usedPct: 5, remainingPct: 95, resetsAt: "2026-10-20T00:00:00Z" }] } },
+  { id: "u2", sourceId: "claude", sourceLabel: "Claude", account: { email: "ada@example.com", label: "Ada" }, fetchedAt: new Date(at).toISOString(), report: { status: "available", planLabel: "Max", windows: [
+    { id: "five_hour", label: "Session", shortLabel: "5h", usedPct: five, remainingPct: 100 - five, resetsAt: "2026-10-16T18:30:00.862951+00:00", tone: "ok" },
+    { id: "weekly", label: "Weekly", shortLabel: "wk", usedPct: week, remainingPct: 100 - week, resetsAt: "2026-10-18T14:00:00+00:00", tone: "ok" },
+    { id: "weekly_model_fable", label: "Weekly · Fable", usedPct: 0, remainingPct: 100, resetsAt: "2026-10-18T14:00:00+00:00", tone: "ok" },
+  ] }, providerInstances: [{ id: "claude", label: "Claude" }] },
+  { id: "u3", sourceId: "claude", sourceLabel: "Claude", account: { email: "bob@example.com" }, fetchedAt: new Date(at).toISOString(), report: { status: "unavailable", problem: { kind: "expired" } }, providerInstances: [{ id: "pi", label: "Pi" }] },
+];
+
+test("Paseo 0.23's `paseo usage --json`: the available Claude login, its 5-hour and weekly windows; no address kept", () => {
+  const read = claudeUsageFromPaseo(entries());
+  ok(read.ok);
+  deepStrictEqual(read.usage, { fiveHour: { percent: 23, resetsAt: Date.parse("2026-10-16T18:30:00.862Z") }, sevenDay: { percent: 40, resetsAt: Date.parse("2026-10-18T14:00:00Z") }, observedAt: at });
+  ok(!JSON.stringify(read).includes("example.com"));
+  // Two available: Paseo's own login (~/.claude) is the one.
+  const two = entries();
+  two[2] = { ...two[1]!, id: "u4", account: { email: "bob@example.com" }, providerInstances: [{ id: "pi", label: "Pi" }] } as never;
+  ok(claudeUsageFromPaseo(two).ok);
+  const ambiguous = entries();
+  ambiguous[2] = { ...ambiguous[1]! } as never;
+  strictEqual(claudeUsageFromPaseo(ambiguous).ok, false, "two of Paseo's own: which is which is unknown");
+  deepStrictEqual(claudeUsageFromPaseo([entries()[0]]), { ok: false, reason: "Paseo reports no Claude usage" });
+  strictEqual(claudeUsageFromPaseo([{ nothing: true }]).ok, false, "a changed shape");
+});
+
+test("the loader runs `paseo usage --json`; a failure names no login", async () => {
+  const { chmod, mkdtemp, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { paseoUsageLoader } = await import("../src/limits/paseo-usage.ts");
+  const dir = await mkdtemp(join(tmpdir(), "leftoff-usage-bin-"));
+  const bin = join(dir, "paseo");
+  await writeFile(bin, `#!/bin/sh\n[ "$1 $4" = "usage --json" ] || exit 9\ncat <<'J'\n${JSON.stringify(entries(12, 34))}\nJ\n`, "utf8");
+  await chmod(bin, 0o755);
+  process.env.LEFTOFF_PASEO_BIN = bin;
+  try {
+    const read = await readPaseoClaudeUsage();
+    ok(read.ok && read.usage.fiveHour?.percent === 12 && read.usage.sevenDay?.percent === 34);
+    await writeFile(bin, "#!/bin/sh\necho 'login ada@example.com expired' >&2\nexit 4\n", "utf8");
+    deepStrictEqual(await readPaseoClaudeUsage(), { ok: false, reason: "Paseo's daemon could not be asked for usage: paseo usage failed (exit 4)" });
+  } finally {
+    process.env.LEFTOFF_PASEO_BIN = "/bin/false";
+  }
+});

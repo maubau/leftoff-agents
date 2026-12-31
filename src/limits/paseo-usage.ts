@@ -1,16 +1,15 @@
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { paseoHome } from "../core/paths.ts";
 import type { ClaudeUsage } from "./claude-usage.ts";
 
 /**
  * Claude's usage as Paseo's daemon already collects it for its own app (D-060): the 5-hour and the weekly window, so
  * the panel has them for agents run by Paseo too, which have no status line. Read-only, on the owner's machine, through
- * the same client code Paseo's own command line uses. It is not a documented API: when it cannot be reached or its
- * answer changes shape, this says why and the status line's readings are kept.
+ * Paseo's public command, `paseo usage --json` (0.23); before, its internal client modules, which 0.23 no longer ships.
+ * When it cannot be reached or its answer changes shape, this says why and the status line's readings are kept. Only
+ * the numbers are read: the logins and addresses in the answer are never kept, logged or said.
  *
  * Only Paseo's own Claude login is reported (`~/.claude`): an account in another config directory (a provider with
  * CLAUDE_CONFIG_DIR) is not, so it keeps the status line as its only source.
@@ -18,7 +17,35 @@ import type { ClaudeUsage } from "./claude-usage.ts";
 
 const Window = z.object({ id: z.string(), usedPct: z.number(), resetsAt: z.string() });
 const Provider = z.object({ providerId: z.string(), status: z.string(), windows: z.array(Window), error: z.string().nullable().optional() });
+/** The daemon's own answer, as Paseo's client modules gave it before 0.23. */
 const Answer = z.object({ fetchedAt: z.string(), providers: z.array(Provider) });
+/** `paseo usage --json` (0.23): one entry per login, its report inside, when it was read beside it. */
+const Entry = z.object({
+  sourceId: z.string(),
+  fetchedAt: z.string(),
+  report: z.object({ status: z.string(), windows: z.array(Window).optional() }),
+  providerInstances: z.array(z.object({ id: z.string() })).optional(),
+});
+const Entries = z.array(z.unknown());
+
+/** The new answer in the old one's terms: what is not a Claude login, or not of that shape, is left out. */
+function fromEntries(raw: unknown[]): { fetchedAt: string; providers: Array<z.infer<typeof Provider> & { own?: boolean }> } | undefined {
+  const entries = raw.flatMap((e) => {
+    const parsed = Entry.safeParse(e);
+    return parsed.success ? [parsed.data] : [];
+  });
+  if (!entries.length && raw.length) return undefined;
+  const providers = entries.map((e) => ({
+    providerId: e.sourceId,
+    status: e.report.status,
+    windows: e.report.windows ?? [],
+    fetchedAt: e.fetchedAt,
+    // Paseo's own Claude login (~/.claude): the one this reports, when there are several.
+    own: e.providerInstances?.some((i) => i.id === e.sourceId) ?? false,
+  }));
+  const claude = providers.find((p) => p.providerId === "claude" && p.status === "available");
+  return { fetchedAt: claude?.fetchedAt ?? entries[0]?.fetchedAt ?? "", providers };
+}
 
 export type PaseoUsage = { ok: true; usage: ClaudeUsage } | { ok: false; reason: string };
 
@@ -27,9 +54,13 @@ export type UsageLoader = () => Promise<unknown>;
 
 /** Paseo's answer as the default account's usage, or why it cannot be. */
 export function claudeUsageFromPaseo(raw: unknown): PaseoUsage {
-  const parsed = Answer.safeParse(raw);
-  if (!parsed.success) return { ok: false, reason: "Paseo's usage answer has an unknown shape" };
-  const claude = parsed.data.providers.filter((p) => p.providerId === "claude" && p.status === "available" && p.windows.length > 0);
+  const list = Entries.safeParse(raw);
+  const answer: { fetchedAt: string; providers: Array<z.infer<typeof Provider> & { own?: boolean; fetchedAt?: string }> } | undefined = list.success
+    ? fromEntries(list.data)
+    : Answer.safeParse(raw).data;
+  if (!answer) return { ok: false, reason: "Paseo's usage answer has an unknown shape" };
+  let claude = answer.providers.filter((p) => p.providerId === "claude" && p.status === "available" && p.windows.length > 0);
+  if (claude.length > 1 && claude.filter((p) => p.own).length === 1) claude = claude.filter((p) => p.own);
   if (claude.length === 0) return { ok: false, reason: "Paseo reports no Claude usage" };
   if (claude.length > 1) return { ok: false, reason: "Paseo reports several Claude logins: which is which is unknown" };
   const window = (id: string) => {
@@ -39,7 +70,7 @@ export function claudeUsageFromPaseo(raw: unknown): PaseoUsage {
   };
   const fiveHour = window("five_hour");
   const sevenDay = window("weekly");
-  const observedAt = Date.parse(parsed.data.fetchedAt);
+  const observedAt = Date.parse(claude[0]!.fetchedAt ?? answer.fetchedAt);
   if ((!fiveHour && !sevenDay) || !Number.isFinite(observedAt)) return { ok: false, reason: "Paseo's Claude usage has no session or weekly window" };
   return { ok: true, usage: { ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), observedAt } };
 }
@@ -47,20 +78,17 @@ export function claudeUsageFromPaseo(raw: unknown): PaseoUsage {
 const exec = promisify(execFile);
 
 /**
- * The default loader: Paseo's own client modules, found from the `paseo` command on the PATH, connected to the local
- * daemon with the credential Paseo keeps for its command line, asked once, closed.
+ * The default loader: `paseo usage --json`, Paseo's own cached reading (no `--refresh`: Paseo decides when to ask the
+ * providers), against its home. LEFTOFF_PASEO_BIN is the command when set (tests set a fake). Its error output is not
+ * passed on: it could name a login.
  */
 export const paseoUsageLoader: UsageLoader = async () => {
-  const { stdout } = await exec("sh", ["-c", "command -v paseo"], { timeout: 5_000 });
-  const bin = await realpath(stdout.trim());
-  const dist = join(dirname(dirname(bin)), "dist", "utils");
-  const client = (await import(pathToFileURL(join(dist, "client.js")).href)) as { connectToDaemon(o: unknown): Promise<{ listProviderUsage(): Promise<unknown>; close(): Promise<void> }> };
-  const target = (await import(pathToFileURL(join(dist, "daemon-target.js")).href)) as { selectDaemonTarget(o: unknown): unknown };
-  const daemon = await client.connectToDaemon({ target: target.selectDaemonTarget({}), timeout: 5_000 });
   try {
-    return await daemon.listProviderUsage();
-  } finally {
-    await daemon.close().catch(() => undefined);
+    const { stdout } = await exec(process.env.LEFTOFF_PASEO_BIN || "paseo", ["usage", "--home", paseoHome(), "--json"], { timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 });
+    return JSON.parse(stdout) as unknown;
+  } catch (error) {
+    const e = error as NodeJS.ErrnoException & { code?: unknown; killed?: boolean };
+    throw new Error(e.killed ? "paseo usage timed out" : e.code === "ENOENT" ? "paseo is not on the PATH" : `paseo usage failed${typeof e.code === "number" ? ` (exit ${e.code})` : ""}`);
   }
 };
 
