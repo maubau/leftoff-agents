@@ -111,6 +111,22 @@ test("Paseo 0.23's `paseo usage --json`: the available Claude login, its 5-hour 
   ambiguous[2] = { ...ambiguous[1]! } as never;
   strictEqual(claudeUsageFromPaseo(ambiguous).ok, false, "two of Paseo's own: which is which is unknown");
   deepStrictEqual(claudeUsageFromPaseo([entries()[0]]), { ok: false, reason: "Paseo reports no Claude usage" });
+  // A window without numbers is skipped, not the whole reading.
+  const empty = entries();
+  (empty[1]!.report.windows as Array<Record<string, unknown>>)[0] = { id: "five_hour", label: "Session", usedPct: null, resetsAt: null };
+  (empty[1]!.report.windows as Array<Record<string, unknown>>)[2] = { id: "weekly_model_fable", usedPct: 0, resetsAt: null };
+  const weekOnly = claudeUsageFromPaseo(empty);
+  ok(weekOnly.ok && !weekOnly.usage.fiveHour && weekOnly.usage.sevenDay?.percent === 40);
+  // Another config directory's login, with Paseo's own expired: never the default account.
+  const otherOnly = entries();
+  otherOnly[1] = { ...otherOnly[1]!, report: { status: "unavailable", problem: { kind: "expired" } } } as never;
+  otherOnly[2] = { ...entries()[1]!, id: "u5", providerInstances: [{ id: "pi", label: "Pi" }] } as never;
+  deepStrictEqual(claudeUsageFromPaseo(otherOnly), { ok: false, reason: "Paseo reports no Claude usage" });
+  // Waiting out a backoff, Paseo gives the last reading that worked: dated when it was read.
+  const deferred = entries();
+  deferred[1] = { ...deferred[1]!, fetchedAt: new Date(at + 30 * 60_000).toISOString(), successfulAt: new Date(at).toISOString(), refreshDeferred: true } as never;
+  const old = claudeUsageFromPaseo(deferred);
+  ok(old.ok && old.usage.observedAt === at);
   strictEqual(claudeUsageFromPaseo([{ nothing: true }]).ok, false, "a changed shape");
 });
 
@@ -129,6 +145,8 @@ test("the loader runs `paseo usage --json`; a failure names no login", async () 
     ok(read.ok && read.usage.fiveHour?.percent === 12 && read.usage.sevenDay?.percent === 34);
     await writeFile(bin, "#!/bin/sh\necho 'login ada@example.com expired' >&2\nexit 4\n", "utf8");
     deepStrictEqual(await readPaseoClaudeUsage(), { ok: false, reason: "Paseo's daemon could not be asked for usage: paseo usage failed (exit 4)" });
+    await writeFile(bin, "#!/bin/sh\necho 'not json, ada@example.com'\n", "utf8");
+    deepStrictEqual(await readPaseoClaudeUsage(), { ok: false, reason: "Paseo's daemon could not be asked for usage: paseo usage did not answer in JSON" });
   } finally {
     process.env.LEFTOFF_PASEO_BIN = "/bin/false";
   }
