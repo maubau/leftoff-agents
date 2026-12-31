@@ -155,3 +155,50 @@ test("the owner sees their own names: in alerts, in the panel, and in what they 
   strictEqual(agent.name, "Clipforge-UX-UI-Claude");
   match(agent.summary, /ritocchi UI/);
 });
+
+test("Paseo 0.23 keeps workspaces and sessions in its database: read through its CLI, with the workspace it names (andrea-the-pm seen as «claude»)", async () => {
+  const p = await tempProject({ id: "harbor", name: "Harbor" });
+  const pm = await worktree(p, "pm");
+  const ux = await worktree(p, "ux");
+  const { chmod } = await import("node:fs/promises");
+  // The migrated home: a database, the old files renamed. A fake CLI answers for the daemon, and records its calls.
+  await mkdir(join(paseoHome, "projects"), { recursive: true });
+  await writeFile(join(paseoHome, "paseo.db"), "", "utf8");
+  await writeFile(join(paseoHome, "projects", "workspaces.json.migrated"), "[]", "utf8");
+  const bin = join(paseoHome, "fake-paseo");
+  const calls = join(paseoHome, "calls.log");
+  const workspaces = [
+    { workspaceId: "wks_pm", project: "harbor", name: "Harbor PM", isolation: "worktree", status: "running", cwd: pm },
+    { workspaceId: "wks_ux", project: "harbor", name: "Harbor UX", isolation: "worktree", status: "idle", cwd: ux },
+    { workspaceId: "wks_other", project: "other", name: "Elsewhere", isolation: "local", status: "idle", cwd: "/elsewhere" },
+  ];
+  const sessions = [{ id: "sess-ux", name: "Harbor UX", provider: "claude/claude-opus-5-5", status: "idle", cwd: ux, archivedAt: null, workspaceId: "wks_ux" }];
+  await writeFile(
+    bin,
+    `#!/bin/sh\necho "$@" >> "${calls}"\ncase "$3 $4" in\n  "workspace ls") cat <<'J'\n${JSON.stringify(workspaces)}\nJ\n;;\n  "ls --json") cat <<'J'\n${JSON.stringify(sessions)}\nJ\n;;\nesac\n`,
+    "utf8",
+  );
+  await chmod(bin, 0o755);
+  process.env.LEFTOFF_PASEO_BIN = bin;
+  try {
+    const project = await loadProject(p.root);
+    // The PM's session, in the PM's workspace, its shell in another worktree: the workspace Paseo names decides.
+    const named = await resolveAgent({ ...project, workRoot: ux }, "claude-code", { ...process.env, PASEO_AGENT_ID: "sess-pm", PASEO_WORKSPACE_ID: "wks_pm" });
+    strictEqual(named.id, "pm");
+    // A session found through Paseo's list of sessions.
+    strictEqual((await resolveAgent(project, "claude-code", { ...process.env, PASEO_AGENT_ID: "sess-ux" })).id, "ux");
+    // By directory, with nothing else said.
+    strictEqual((await resolveAgent({ ...project, workRoot: pm }, "claude-code", { ...process.env })).id, "pm");
+    // A workspace of another repository is not this project's agent.
+    strictEqual((await resolveAgent(project, "claude-code", { ...process.env, PASEO_AGENT_ID: "x", PASEO_WORKSPACE_ID: "wks_other" })).id, "claude");
+    match(await (await import("node:fs/promises")).readFile(calls, "utf8"), new RegExp(`^--home ${paseoHome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} workspace ls --json`, "m"), "its own home, never the machine's");
+    // A CLI that fails: no workspace, the host's default — a hook never fails on it.
+    await writeFile(bin, "#!/bin/sh\nexit 3\n", "utf8");
+    strictEqual((await resolveAgent(project, "claude-code", { ...process.env, PASEO_AGENT_ID: "sess-ux", PASEO_WORKSPACE_ID: "wks_ux" })).id, "claude");
+  } finally {
+    delete process.env.LEFTOFF_PASEO_BIN;
+  }
+  // Without a database the CLI is never called: an empty home starts no daemon.
+  const { paseoWorkspaces } = await import("../src/core/agents.ts");
+  deepStrictEqual(await paseoWorkspaces({ ...process.env, PASEO_HOME: join(paseoHome, "absent"), LEFTOFF_PASEO_BIN: "/nonexistent/paseo" }), []);
+});
