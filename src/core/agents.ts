@@ -1,7 +1,10 @@
-import { readFile, readdir } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { access, readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import type { HostId } from "../hosts/types.ts";
+import { mainWorktreeRoot } from "./git.ts";
 import { paseoHome } from "./paths.ts";
 import { slugify, type Agent, type Project } from "./project.ts";
 
@@ -42,13 +45,81 @@ export interface PaseoSession {
 }
 
 
+const run = promisify(execFile);
+
+/**
+ * Paseo 0.23 keeps its workspaces and sessions in a database (`paseo.db`), not in the JSON files read below, which it
+ * renames on migrating. Its CLI is then the way to read them: the database is Paseo's own, schema and secrets alike.
+ * Only when that database is there — never in a home without one, so a test's empty home starts no daemon — and with
+ * a short timeout: a hook waits on this, and must never hang.
+ */
+async function paseoCli(args: string[], env: NodeJS.ProcessEnv): Promise<unknown[] | undefined> {
+  const home = paseoHome(env);
+  if (!(await access(join(home, "paseo.db")).then(() => true, () => false))) return undefined;
+  const bin = env.LEFTOFF_PASEO_BIN || "paseo";
+  // Asked once in a while, not on every lookup: a hook resolves its agent more than once, and the hub every project of
+  // every tick. A failure is kept too, so a stuck daemon costs one timeout, not one per lookup.
+  const key = `${bin}\u0000${home}\u0000${args.join(" ")}`;
+  const hit = cliCache.get(key);
+  if (hit && Date.now() - hit.at < CLI_FRESH_MS) return hit.result;
+  const result = (async () => {
+    try {
+      const { stdout } = await run(bin, ["--home", home, ...args, "--background", "--json"], { env, timeout: 4000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
+      const parsed = JSON.parse(stdout) as unknown;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+  cliCache.set(key, { at: Date.now(), result });
+  return result;
+}
+const CLI_FRESH_MS = 20_000;
+const cliCache = new Map<string, { at: number; result: Promise<unknown[]> }>();
+/** For tests: forget what the CLI said. */
+export function clearPaseoCache(): void {
+  cliCache.clear();
+  rootCache.clear();
+}
+
+const expandHome = (p: string) => (p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p);
+
+/** The repository a directory is a worktree of, as Leftoff names a project's root (mainWorktreeRoot); kept per directory. */
+const rootCache = new Map<string, Promise<string | undefined>>();
+function repoRootOf(cwd: string): Promise<string | undefined> {
+  let hit = rootCache.get(cwd);
+  if (!hit) {
+    hit = mainWorktreeRoot(cwd).then((r) => (r ? resolve(r) : undefined), () => undefined);
+    rootCache.set(cwd, hit);
+    // A failure is not kept: a worktree not made yet, or git busy for a moment, is found at the next look.
+    void hit.then((r) => {
+      if (r === undefined) rootCache.delete(cwd);
+    });
+  }
+  return hit;
+}
+
 /**
  * Every live workspace in Paseo's registry. Absent, unreadable or archived entries are simply not
  * workspaces: Paseo's files are not ours, and a callers falls back to the host-level identity.
  */
 export async function paseoWorkspaces(env: NodeJS.ProcessEnv = process.env): Promise<PaseoWorkspace[]> {
   const raw = await readFile(join(paseoHome(env), "projects", "workspaces.json"), "utf8").catch(() => null);
-  if (!raw) return [];
+  if (!raw) {
+    const listed = await paseoCli(["workspace", "ls"], env);
+    if (!listed) return [];
+    const out = await Promise.all(
+      listed.map(async (w): Promise<PaseoWorkspace | undefined> => {
+        const r = (w ?? {}) as Record<string, unknown>;
+        const title = typeof r.name === "string" ? r.name.trim() : typeof r.title === "string" ? r.title.trim() : "";
+        if (typeof r.cwd !== "string" || !title) return undefined;
+        const cwd = resolve(expandHome(r.cwd));
+        const repoRoot = await repoRootOf(cwd);
+        return { cwd, title, ...(typeof r.workspaceId === "string" ? { workspaceId: r.workspaceId } : {}), ...(repoRoot ? { repoRoot } : {}) };
+      }),
+    );
+    return out.filter((w): w is PaseoWorkspace => w !== undefined);
+  }
   try {
     const list = JSON.parse(raw) as Array<Record<string, unknown>>;
     const out: PaseoWorkspace[] = [];
@@ -74,11 +145,30 @@ export async function paseoWorkspace(cwd: string, env: NodeJS.ProcessEnv = proce
   return (await paseoWorkspaces(env)).find((w) => w.cwd === target);
 }
 
-/** Paseo's records of its sessions: one JSON file per session under `agents/<directory>/`. */
+/** Paseo's records of its sessions: one JSON file per session under `agents/<directory>/`, or its CLI (0.23). */
 export async function paseoSessions(env: NodeJS.ProcessEnv = process.env): Promise<PaseoSession[]> {
   const root = join(paseoHome(env), "agents");
+  const dirs = await readdir(root).catch(() => undefined);
+  if (!dirs) {
+    const listed = (await paseoCli(["ls"], env)) ?? [];
+    const out: PaseoSession[] = [];
+    for (const item of listed) {
+      const d = (item ?? {}) as Record<string, unknown>;
+      if (typeof d.id !== "string" || typeof d.cwd !== "string" || typeof d.provider !== "string" || d.archivedAt) continue;
+      out.push({
+        id: d.id,
+        cwd: resolve(expandHome(d.cwd)),
+        // «claude/claude-opus-5-5»: the provider, then its model.
+        provider: d.provider.split("/")[0]!,
+        ...(typeof d.workspaceId === "string" ? { workspaceId: d.workspaceId } : {}),
+        ...(typeof d.status === "string" ? { status: d.status } : {}),
+        ...(typeof d.updatedAt === "string" ? { updatedAt: d.updatedAt } : {}),
+      });
+    }
+    return out;
+  }
   const sessions: PaseoSession[] = [];
-  for (const dir of await readdir(root).catch(() => [] as string[])) {
+  for (const dir of dirs) {
     for (const file of await readdir(join(root, dir)).catch(() => [] as string[])) {
       if (!file.endsWith(".json")) continue;
       try {
@@ -106,6 +196,12 @@ export async function paseoSessions(env: NodeJS.ProcessEnv = process.env): Promi
  * Only a workspace of this project counts; a session wandering into another repo is not its agent.
  */
 async function workspaceOfSession(project: Pick<Project, "root">, sessionId: string, env: NodeJS.ProcessEnv): Promise<PaseoWorkspace | undefined> {
+  // Paseo 0.23 says it outright: the workspace the session was started in.
+  const given = env.PASEO_WORKSPACE_ID?.trim();
+  if (given) {
+    const found = (await paseoWorkspaces(env)).find((w) => w.workspaceId === given && w.repoRoot === resolve(project.root));
+    if (found) return found;
+  }
   const [session] = (await paseoSessions(env)).filter((s) => s.id === sessionId);
   if (!session) return undefined;
   const mine = (await paseoWorkspaces(env)).filter((w) => w.repoRoot === resolve(project.root));
@@ -165,7 +261,7 @@ export async function resolveAgent(project: Project, host: HostId | "other", env
   const workspace =
     host === "other"
       ? undefined
-      : ((sessionId ? await workspaceOfSession(project, sessionId, env) : undefined) ?? (await paseoWorkspace(project.workRoot, env)));
+      : ((sessionId || env.PASEO_WORKSPACE_ID?.trim() ? await workspaceOfSession(project, sessionId ?? "", env) : undefined) ?? (await paseoWorkspace(project.workRoot, env)));
   if (workspace) return agentForWorkspace(project, host as HostId, workspace);
 
   const declared = project.config.agents.filter((a) => a.host === host);
@@ -174,7 +270,17 @@ export async function resolveAgent(project: Project, host: HostId | "other", env
   return { id: project.config.agents.some((a) => a.id === fallback) ? fallback : (declared[0]?.id ?? fallback) };
 }
 
+/**
+ * The agent's id alone, as hooks need it on every turn. An agent already recorded for the directory Paseo started the
+ * session in (0.23 says where, in PASEO_AGENT_CWD) is taken without asking Paseo, which costs a second each time.
+ * `leftoff report` goes the whole way (resolveAgent): it also learns a workspace renamed in Paseo.
+ */
 export async function resolveAgentId(project: Project, host: HostId | "other", env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  if (!env.LEFTOFF_AGENT?.trim()) {
+    const started = env.PASEO_AGENT_CWD?.trim();
+    const known = started && host !== "other" ? project.config.agents.find((a) => a.workspace === resolve(started) && a.host === host) : undefined;
+    if (known) return known.id;
+  }
   return (await resolveAgent(project, host, env)).id;
 }
 

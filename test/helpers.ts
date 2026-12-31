@@ -51,10 +51,12 @@ export async function isolateHost(prefix: string): Promise<string> {
   delete process.env.CLAUDE_CONFIG_DIR;
   // Who is running the tests must not leak into what they record: a session started by Paseo carries
   // its own identity in these, and hooks spawned by a test inherit it. Independent of how tests are launched.
-  for (const key of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "PASEO_AGENT_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "LEFTOFF_AGENT"]) {
+  for (const key of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "PASEO_AGENT_ID", "PASEO_WORKSPACE_ID", "PASEO_AGENT_CWD", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "LEFTOFF_AGENT"]) {
     delete process.env[key];
   }
   // Paseo's own registry too: a test must not meet the workspaces of the machine it runs on.
   process.env.PASEO_HOME = join(dir, "paseo");
+  // Never the real Paseo CLI: a test that wants one sets its own fake.
+  process.env.LEFTOFF_PASEO_BIN = "/bin/false";
   return dir;
 }

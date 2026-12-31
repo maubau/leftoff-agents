@@ -29,7 +29,8 @@ async function leftoff(
   const configDir = env["LEFTOFF_CONFIG_DIR"] ?? (await mkdtemp(join(tmpdir(), "leftoff-cfg-")));
   const child = spawn(process.execPath, [CLI, ...args], {
     cwd,
-    env: { ...process.env, ...env, LEFTOFF_CONFIG_DIR: configDir },
+    // Paseo's home too: never the machine's, whose live daemon a hook would otherwise ask.
+    env: { ...process.env, PASEO_HOME: `${configDir}-paseo`, LEFTOFF_PASEO_BIN: "/bin/false", ...env, LEFTOFF_CONFIG_DIR: configDir },
   });
   child.stdin.end(input);
   let stdout = "";

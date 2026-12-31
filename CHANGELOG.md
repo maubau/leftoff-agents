@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: since Paseo 0.23 moved its workspaces and sessions into a database, every Claude session of a project was the one «claude» again: the hooks asked for reports as «claude» and counted every commit since that name's last report. Leftoff now reads Paseo's workspaces and sessions through its CLI when the old files are gone, and takes the workspace Paseo names (`PASEO_WORKSPACE_ID`) first.
 - Fix: a commit claimed by an agent's report came back as «unreported» weeks later, once a hundred newer reports had been written: the hub looked for claims in the newest hundred only. Before telling a commit, it now reads every report since that commit.
 - «Your tasks» (D-076): Done or Drop on a task with likely duplicates still open in its project asks «Close these too?», listing them, with «Yes, these too» (closed with it by the hub), «Only this one» and «Cancel»; nothing is closed silently. An agent's twin note folded into a task's chat shows as «📝 note from …», not as an answer, and leaves the owner's words waiting for one.
 - Fix: the owner's words queued behind a busy helper stayed «queued» once delivered, and the helper showed as «working» while it worked on something else. The queue now marks the line «delivered» when it sends it, and the task says «queued» until then.
