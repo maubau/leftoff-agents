@@ -91,6 +91,10 @@ function repoRootOf(cwd: string): Promise<string | undefined> {
   if (!hit) {
     hit = mainWorktreeRoot(cwd).then((r) => (r ? resolve(r) : undefined), () => undefined);
     rootCache.set(cwd, hit);
+    // A failure is not kept: a worktree not made yet, or git busy for a moment, is found at the next look.
+    void hit.then((r) => {
+      if (r === undefined) rootCache.delete(cwd);
+    });
   }
   return hit;
 }
@@ -254,17 +258,10 @@ export async function resolveAgent(project: Project, host: HostId | "other", env
   if (explicit) return { id: explicit };
 
   const sessionId = env.PASEO_AGENT_ID?.trim();
-  // An agent already recorded for the directory Paseo started the session in: no need to ask Paseo again (0.23 says
-  // where, in PASEO_AGENT_CWD), which costs a second on every hook.
-  const started = env.PASEO_AGENT_CWD?.trim();
-  if (started && host !== "other") {
-    const known = project.config.agents.find((a) => a.workspace === resolve(started) && a.host === host);
-    if (known) return { id: known.id, workspace: known.workspace! };
-  }
   const workspace =
     host === "other"
       ? undefined
-      : ((sessionId ? await workspaceOfSession(project, sessionId, env) : undefined) ?? (await paseoWorkspace(project.workRoot, env)));
+      : ((sessionId || env.PASEO_WORKSPACE_ID?.trim() ? await workspaceOfSession(project, sessionId ?? "", env) : undefined) ?? (await paseoWorkspace(project.workRoot, env)));
   if (workspace) return agentForWorkspace(project, host as HostId, workspace);
 
   const declared = project.config.agents.filter((a) => a.host === host);
@@ -273,7 +270,17 @@ export async function resolveAgent(project: Project, host: HostId | "other", env
   return { id: project.config.agents.some((a) => a.id === fallback) ? fallback : (declared[0]?.id ?? fallback) };
 }
 
+/**
+ * The agent's id alone, as hooks need it on every turn. An agent already recorded for the directory Paseo started the
+ * session in (0.23 says where, in PASEO_AGENT_CWD) is taken without asking Paseo, which costs a second each time.
+ * `leftoff report` goes the whole way (resolveAgent): it also learns a workspace renamed in Paseo.
+ */
 export async function resolveAgentId(project: Project, host: HostId | "other", env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  if (!env.LEFTOFF_AGENT?.trim()) {
+    const started = env.PASEO_AGENT_CWD?.trim();
+    const known = started && host !== "other" ? project.config.agents.find((a) => a.workspace === resolve(started) && a.host === host) : undefined;
+    if (known) return known.id;
+  }
   return (await resolveAgent(project, host, env)).id;
 }
 

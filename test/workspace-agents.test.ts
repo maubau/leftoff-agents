@@ -201,8 +201,11 @@ test("Paseo 0.23 keeps workspaces and sessions in its database: read through its
     clearPaseoCache();
     await rm(calls, { force: true });
     const known = { ...project, config: { ...project.config, agents: [...project.config.agents, { id: "harbor-pm", control: "inbox", host: "claude-code", workspace: pm }] } } as Project;
-    strictEqual((await resolveAgent(known, "claude-code", { ...process.env, PASEO_AGENT_CWD: pm, PASEO_WORKSPACE_ID: "wks_pm" })).id, "harbor-pm");
+    const { resolveAgentId } = await import("../src/core/agents.ts");
+    strictEqual(await resolveAgentId(known, "claude-code", { ...process.env, PASEO_AGENT_CWD: pm, PASEO_WORKSPACE_ID: "wks_pm" }), "harbor-pm");
     await rejects(stat(calls), "no CLI call");
+    // A report goes the whole way: it learns the name the owner gave the workspace in Paseo since.
+    strictEqual((await resolveAgent(known, "claude-code", { ...process.env, PASEO_AGENT_CWD: pm, PASEO_WORKSPACE_ID: "wks_pm" })).label, "Harbor PM");
     // A CLI that fails: no workspace, the host's default — a hook never fails on it.
     clearPaseoCache();
     await writeFile(bin, "#!/bin/sh\nexit 3\n", "utf8");
