@@ -22,7 +22,7 @@ import { tempProject } from "./helpers.ts";
 
 const start = Date.parse("2026-10-06T10:00:00Z");
 const reset = start + 3_600_000;
-const previousEnv = { LEFTOFF_CONFIG_DIR: process.env.LEFTOFF_CONFIG_DIR, CODEX_HOME: process.env.CODEX_HOME };
+const previousEnv = { LEFTOFF_CONFIG_DIR: process.env.LEFTOFF_CONFIG_DIR, CODEX_HOME: process.env.CODEX_HOME, PASEO_HOME: process.env.PASEO_HOME, LEFTOFF_PASEO_BIN: process.env.LEFTOFF_PASEO_BIN };
 let directories: string[];
 
 beforeEach(async () => {
@@ -30,6 +30,8 @@ beforeEach(async () => {
   directories = [dir];
   process.env.LEFTOFF_CONFIG_DIR = join(dir, "config");
   process.env.CODEX_HOME = join(dir, "codex");
+  process.env.PASEO_HOME = join(dir, "paseo");
+  process.env.LEFTOFF_PASEO_BIN = "/bin/false";
 });
 
 afterEach(async () => {

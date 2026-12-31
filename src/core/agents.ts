@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { access, readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { HostId } from "../hosts/types.ts";
+import { mainWorktreeRoot } from "./git.ts";
 import { paseoHome } from "./paths.ts";
 import { slugify, type Agent, type Project } from "./project.ts";
 
@@ -55,26 +56,43 @@ const run = promisify(execFile);
 async function paseoCli(args: string[], env: NodeJS.ProcessEnv): Promise<unknown[] | undefined> {
   const home = paseoHome(env);
   if (!(await access(join(home, "paseo.db")).then(() => true, () => false))) return undefined;
-  try {
-    const { stdout } = await run(env.LEFTOFF_PASEO_BIN || "paseo", ["--home", home, ...args, "--json"], { env, timeout: 4000, maxBuffer: 8 * 1024 * 1024 });
-    const parsed = JSON.parse(stdout) as unknown;
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const bin = env.LEFTOFF_PASEO_BIN || "paseo";
+  // Asked once in a while, not on every lookup: a hook resolves its agent more than once, and the hub every project of
+  // every tick. A failure is kept too, so a stuck daemon costs one timeout, not one per lookup.
+  const key = `${bin}\u0000${home}\u0000${args.join(" ")}`;
+  const hit = cliCache.get(key);
+  if (hit && Date.now() - hit.at < CLI_FRESH_MS) return hit.result;
+  const result = (async () => {
+    try {
+      const { stdout } = await run(bin, ["--home", home, ...args, "--background", "--json"], { env, timeout: 4000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
+      const parsed = JSON.parse(stdout) as unknown;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+  cliCache.set(key, { at: Date.now(), result });
+  return result;
+}
+const CLI_FRESH_MS = 20_000;
+const cliCache = new Map<string, { at: number; result: Promise<unknown[]> }>();
+/** For tests: forget what the CLI said. */
+export function clearPaseoCache(): void {
+  cliCache.clear();
+  rootCache.clear();
 }
 
 const expandHome = (p: string) => (p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p);
 
-/** The repository a directory is a worktree of: the parent of its common git directory. */
-async function repoRootOf(cwd: string): Promise<string | undefined> {
-  try {
-    const { stdout } = await run("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 3000 });
-    const common = stdout.trim();
-    return common ? resolve(basename(common) === ".git" ? dirname(common) : common) : undefined;
-  } catch {
-    return undefined;
+/** The repository a directory is a worktree of, as Leftoff names a project's root (mainWorktreeRoot); kept per directory. */
+const rootCache = new Map<string, Promise<string | undefined>>();
+function repoRootOf(cwd: string): Promise<string | undefined> {
+  let hit = rootCache.get(cwd);
+  if (!hit) {
+    hit = mainWorktreeRoot(cwd).then((r) => (r ? resolve(r) : undefined), () => undefined);
+    rootCache.set(cwd, hit);
   }
+  return hit;
 }
 
 /**
@@ -236,6 +254,13 @@ export async function resolveAgent(project: Project, host: HostId | "other", env
   if (explicit) return { id: explicit };
 
   const sessionId = env.PASEO_AGENT_ID?.trim();
+  // An agent already recorded for the directory Paseo started the session in: no need to ask Paseo again (0.23 says
+  // where, in PASEO_AGENT_CWD), which costs a second on every hook.
+  const started = env.PASEO_AGENT_CWD?.trim();
+  if (started && host !== "other") {
+    const known = project.config.agents.find((a) => a.workspace === resolve(started) && a.host === host);
+    if (known) return { id: known.id, workspace: known.workspace! };
+  }
   const workspace =
     host === "other"
       ? undefined

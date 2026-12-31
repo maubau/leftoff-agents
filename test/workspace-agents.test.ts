@@ -1,6 +1,6 @@
-import { deepStrictEqual, match, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, match, rejects, strictEqual } from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, test } from "node:test";
@@ -175,7 +175,7 @@ test("Paseo 0.23 keeps workspaces and sessions in its database: read through its
   const sessions = [{ id: "sess-ux", name: "Harbor UX", provider: "claude/claude-opus-5-5", status: "idle", cwd: ux, archivedAt: null, workspaceId: "wks_ux" }];
   await writeFile(
     bin,
-    `#!/bin/sh\necho "$@" >> "${calls}"\ncase "$3 $4" in\n  "workspace ls") cat <<'J'\n${JSON.stringify(workspaces)}\nJ\n;;\n  "ls --json") cat <<'J'\n${JSON.stringify(sessions)}\nJ\n;;\nesac\n`,
+    `#!/bin/sh\necho "$@" >> "${calls}"\ncase "$3 $4" in\n  "workspace ls") cat <<'J'\n${JSON.stringify(workspaces)}\nJ\n;;\n  "ls --background") cat <<'J'\n${JSON.stringify(sessions)}\nJ\n;;\nesac\n`,
     "utf8",
   );
   await chmod(bin, 0o755);
@@ -191,14 +191,32 @@ test("Paseo 0.23 keeps workspaces and sessions in its database: read through its
     strictEqual((await resolveAgent({ ...project, workRoot: pm }, "claude-code", { ...process.env })).id, "pm");
     // A workspace of another repository is not this project's agent.
     strictEqual((await resolveAgent(project, "claude-code", { ...process.env, PASEO_AGENT_ID: "x", PASEO_WORKSPACE_ID: "wks_other" })).id, "claude");
-    match(await (await import("node:fs/promises")).readFile(calls, "utf8"), new RegExp(`^--home ${paseoHome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} workspace ls --json`, "m"), "its own home, never the machine's");
+    match(await (await import("node:fs/promises")).readFile(calls, "utf8"), new RegExp(`^--home ${paseoHome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} workspace ls --background --json`, "m"), "its own home, never the machine's, background ones too");
+    // Asked once, not on every lookup.
+    const asked = (await (await import("node:fs/promises")).readFile(calls, "utf8")).split("\n").filter((l) => l.includes("workspace ls")).length;
+    await resolveAgent({ ...project, workRoot: pm }, "claude-code", { ...process.env });
+    strictEqual((await (await import("node:fs/promises")).readFile(calls, "utf8")).split("\n").filter((l) => l.includes("workspace ls")).length, asked, "cached");
+    // An agent already recorded for the directory Paseo started the session in: Paseo is not asked at all.
+    const { clearPaseoCache } = await import("../src/core/agents.ts");
+    clearPaseoCache();
+    await rm(calls, { force: true });
+    const known = { ...project, config: { ...project.config, agents: [...project.config.agents, { id: "harbor-pm", control: "inbox", host: "claude-code", workspace: pm }] } } as Project;
+    strictEqual((await resolveAgent(known, "claude-code", { ...process.env, PASEO_AGENT_CWD: pm, PASEO_WORKSPACE_ID: "wks_pm" })).id, "harbor-pm");
+    await rejects(stat(calls), "no CLI call");
     // A CLI that fails: no workspace, the host's default — a hook never fails on it.
+    clearPaseoCache();
     await writeFile(bin, "#!/bin/sh\nexit 3\n", "utf8");
     strictEqual((await resolveAgent(project, "claude-code", { ...process.env, PASEO_AGENT_ID: "sess-ux", PASEO_WORKSPACE_ID: "wks_ux" })).id, "claude");
+    // Without a database the CLI is never called: an empty home starts no daemon.
+    const { paseoWorkspaces } = await import("../src/core/agents.ts");
+    clearPaseoCache();
+    await writeFile(bin, `#!/bin/sh\necho "$@" >> "${calls}"\n`, "utf8");
+    await rm(calls, { force: true });
+    deepStrictEqual(await paseoWorkspaces({ ...process.env, PASEO_HOME: join(paseoHome, "absent") }), []);
+    await rejects(stat(calls), "never called");
   } finally {
-    delete process.env.LEFTOFF_PASEO_BIN;
+    process.env.LEFTOFF_PASEO_BIN = "/bin/false";
+    await rm(join(paseoHome, "paseo.db"), { force: true });
+    (await import("../src/core/agents.ts")).clearPaseoCache();
   }
-  // Without a database the CLI is never called: an empty home starts no daemon.
-  const { paseoWorkspaces } = await import("../src/core/agents.ts");
-  deepStrictEqual(await paseoWorkspaces({ ...process.env, PASEO_HOME: join(paseoHome, "absent"), LEFTOFF_PASEO_BIN: "/nonexistent/paseo" }), []);
 });
